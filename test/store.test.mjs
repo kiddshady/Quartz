@@ -127,11 +127,14 @@ if (process.platform === 'win32') {
     ps.stdout.once('data', () => resolve(ps));
   });
   const exited = (ps) => new Promise((r) => (ps.exitCode !== null ? r() : ps.on('exit', r)));
-  let ps = await hold(200);
+  // Soltarlo «enseguida» se cuenta en intentos y no en milisegundos: con un
+  // bloqueo de 200 ms de verdad, la máquina lenta de GitHub no llegaba.
+  const real = fs.promises.readFile; let veces = 0;
+  fs.promises.readFile = async (...x) => { if (veces++ < 2) throw Object.assign(new Error('tomado'), { code: 'EBUSY' }); return real(...x); };
   const leido = await store.readJSON(tomado, null).catch((e) => e);
-  ok('si se suelta enseguida, el reintento lo lee', leido?.v === 1, leido?.code || JSON.stringify(leido));
-  await exited(ps);
-  ps = await hold(4000);
+  fs.promises.readFile = real;
+  ok('si se suelta enseguida, el reintento lo lee', leido?.v === 1 && veces === 3, leido?.code || JSON.stringify({ leido, veces }));
+  const ps = await hold(4000);
   const err = await store.readJSON(tomado, null).then((v) => v, (e) => e);
   ok('si sigue tomado, el error sube (no es "no hay nada")', ['EBUSY', 'EPERM', 'EACCES'].includes(err?.code), String(err?.code ?? JSON.stringify(err)));
   ps.kill();
