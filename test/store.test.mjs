@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
 let pass = 0; let fail = 0;
 const ok = (n, c, x = '') => { if (c) { pass++; console.log(`  ok   ${n}`); } else { fail++; console.log(`  FALLA ${n} ${x}`); } };
 
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'opal-store-'));
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'quartz-store-'));
 process.env.VITRA_DATA = DIR;
 const store = require('../src/store.cjs');
 
@@ -161,6 +161,24 @@ ok('sin parche, el archivo no se toca', fs.statSync(store.SETTINGS_FILE).mtimeMs
 // Un guardado que falla no traba la fila: los que vienen siguen andando.
 await store.updateSettings(() => { throw new Error('a propósito'); }).catch(() => {});
 ok('una falla no traba a los que vienen', (await store.saveSettings({ densidad: 'amplia' })).densidad === 'amplia');
+
+console.log('\n11. Borrar: lo que no se pudo borrar se dice');
+{
+  const fsp = fs.promises; const real = fsp.unlink;
+  const col = store.collection('borrables');
+  await col.save({ id: 'uno' });
+  let veces = 0;
+  fsp.unlink = async (p) => { if (veces++ < 2) throw Object.assign(new Error('tomado'), { code: 'EBUSY' }); return real(p); };
+  await col.remove('uno');
+  ok('tomado un instante: reintenta y lo borra', (await col.get('uno')) === null && veces === 3, String(veces));
+  await col.save({ id: 'dos' });
+  fsp.unlink = async () => { throw Object.assign(new Error('tomado'), { code: 'EPERM' }); };
+  ok('si no se suelta, el error sube y el ítem sigue', await col.remove('dos').then(() => false, (e) => e.code === 'EPERM') && (await col.get('dos'))?.id === 'dos');
+  fsp.unlink = real;
+  ok('borrar lo que no existe no es un error', await col.remove('nunca-estuvo').then(() => true, () => false));
+  const g = col.save({ id: 'tres' }); const b = col.remove('tres'); await Promise.all([g, b]);
+  ok('un guardado que venía de antes no revive lo borrado', (await col.get('tres')) === null);
+}
 
 fs.rmSync(DIR, { recursive: true, force: true });
 console.log(`\n═══ ${pass} ok · ${fail} fallas ═══`);
