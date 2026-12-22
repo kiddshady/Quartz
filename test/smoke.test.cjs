@@ -31,6 +31,8 @@ process.env.VITRA_VARIAS = '1';
 const FOTOS = process.env.VITRA_FOTOS || '';
 
 const { app, BrowserWindow } = require('electron');
+// Perfil propio: sin esto usaba el de la Quartz instalada (su caché y su última nota).
+app.setPath('userData', path.join(tmp, 'perfil'));
 require('../main.cjs');
 
 let pass = 0, fail = 0;
@@ -165,6 +167,44 @@ async function correr() {
   ok('a 820 px se va el panel de la derecha', await js(win, `getComputedStyle(document.querySelector('.vt-diario__panel')).display === 'none'`));
   await foto(win, '7-angosta');
 
+  console.log('\n7-bis. No perder nada: un guardado que falla, las versiones y la papelera');
+  {
+    const { ipcMain } = require('electron');
+    const abrirFila = (id) => js(win, `document.querySelector('.vt-diario__item[data-id="${id}"]')?.click()`);
+    const tipear = (t) => js(win, `(() => { const e = document.querySelector('.vt-diario__editor'); e.value = ${JSON.stringify(t)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const titulo = () => js(win, `document.querySelector('.vt-diario__titulo').textContent`);
+    const boton = (t) => js(win, `[...document.querySelectorAll('.op-modal .op-btn')].find((b) => b.textContent.trim() === ${JSON.stringify(t)})?.click()`);
+    const menu = async (t) => {
+      await js(win, `document.querySelector('[data-accion="mas"]').click()`); await espera(300);
+      await js(win, `[...document.querySelectorAll('.op-menuitem')].find((b) => b.textContent.includes(${JSON.stringify(t)}))?.click()`); await espera(700);
+    };
+    win.setSize(1280, 820); await espera(300);
+    fs.writeFileSync(path.join(DIARIO, 'Una.md'), 'antes'); fs.writeFileSync(path.join(DIARIO, 'Otra mas.md'), 'la otra');
+    await hasta(win, `!!document.querySelector('.vt-diario__item[data-id="Una"]') && !!document.querySelector('.vt-diario__item[data-id="Otra mas"]')`);
+    await abrirFila('Una'); await espera(500);
+    const handlers = ipcMain._invokeHandlers; const real = handlers?.get('diario:guardar');
+    ok('se puede hacer fallar el guardado', !!real);
+    ipcMain.removeHandler('diario:guardar'); ipcMain.handle('diario:guardar', () => ({ ok: false, error: 'EBUSY' }));
+    await tipear('antes y lo NUEVO'); await abrirFila('Otra mas');
+    ok('con el guardado fallando, no cambia de nota sin preguntar', await hasta(win, `/couldn't be saved/.test(document.querySelector('.op-modal__title')?.textContent || '')`));
+    await boton('Cancel'); await espera(500);
+    ok('  quedarse deja el texto en el editor', /Una/.test(await titulo()) && (await js(win, `document.querySelector('.vt-diario__editor').value`)) === 'antes y lo NUEVO');
+    ipcMain.removeHandler('diario:guardar'); if (real) handlers.set('diario:guardar', real);
+    await abrirFila('Otra mas'); await espera(900);
+    ok('  y cuando vuelve a andar, se guarda y cambia', /Otra mas/.test(await titulo()) && fs.readFileSync(path.join(DIARIO, 'Una.md'), 'utf8') === 'antes y lo NUEVO');
+    await abrirFila('Una'); await espera(500); await menu('Version history');
+    ok('el historial muestra la versión de antes', await hasta(win, `document.querySelector('.vt-antes__texto pre')?.textContent === 'antes'`));
+    ok('  y cae adentro de la ventana', await js(win, `(() => { const r = document.querySelector('.op-modal').getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; })()`));
+    await foto(win, '7-versiones');
+    await boton('Restore'); await espera(1000);
+    ok('  Restore la devuelve al disco', fs.readFileSync(path.join(DIARIO, 'Una.md'), 'utf8') === 'antes');
+    await js(win, `window.opal.diario.papelera('Otra mas')`); await espera(500); await menu('Trash');
+    ok('la papelera la muestra', await hasta(win, `document.querySelector('.vt-antes__texto pre')?.textContent === 'la otra'`));
+    await foto(win, '7-papelera');
+    await boton('Restore'); await espera(900);
+    ok('  y Restore la devuelve al diario', fs.existsSync(path.join(DIARIO, 'Otra mas.md')) && /Otra mas/.test(await titulo()));
+  }
+
   console.log('\n8. La bandeja');
   const bandeja = require('../src/bandeja.cjs');
   ok('el ícono está en la bandeja', bandeja.existe());
@@ -174,6 +214,12 @@ async function correr() {
   app.emit('second-instance');
   await espera(300);
   ok('abrirla otra vez la trae de vuelta', !win.isDestroyed() && win.isVisible());
+
+  // Va último: después de esto la app se da por cerrándose.
+  console.log('\n9. Windows apagándose');
+  await js(win, `(() => { const e = document.querySelector('.vt-diario__editor'); e.value = 'lo último antes de apagar'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  win.emit('query-session-end', {});
+  ok('lo recién escrito ya está en el disco', fs.readFileSync(path.join(DIARIO, 'Otra mas.md'), 'utf8') === 'lo último antes de apagar');
 }
 
 app.whenReady().then(async () => {

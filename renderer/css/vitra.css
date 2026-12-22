@@ -226,7 +226,7 @@
 .vt-diario__buscar .op-input { height: 28px; width: 100%; }
 .vt-diario__lista { min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 8px; --op-fade: 12px; }
 .vt-diario__lista:focus { outline: none; }
-.vt-diario__mes { padding: 12px 8px 4px; font-size: var(--op-fs-10); font-weight: var(--op-w-semi); letter-spacing: .06em; text-transform: uppercase; color: var(--op-text-4); }
+.vt-diario__mes { padding: 12px 8px 4px; font-size: var(--op-fs-10); font-weight: var(--op-w-semi); letter-spacing: .06em; text-transform: uppercase; color: var(--op-text-3); }
 .vt-diario__mes:first-child { padding-top: 4px; }
 .vt-diario__item {
   display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 9px; align-items: start;
@@ -259,7 +259,7 @@
 }
 .vt-diario__cuando { flex: none; font: var(--op-fs-10) var(--op-mono); color: var(--op-text-3); }
 .vt-diario__res { font-size: var(--op-fs-11); color: var(--op-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vt-diario__res.is-vacia { color: var(--op-text-4); }
+.vt-diario__res.is-vacia { color: var(--op-text-3); }
 .vt-diario__item--crear .vt-diario__ico { color: rgb(var(--vt-acento)); }
 
 /* ── Seleccionar varias (0.6.0) ──
@@ -298,8 +298,8 @@
 .vt-diario__titulo { display: grid; margin: 0; min-height: 25px; font-size: var(--op-fs-19); font-weight: var(--op-w-semi); line-height: 1.3; color: var(--op-text); letter-spacing: var(--op-track-tight); overflow-wrap: anywhere; user-select: text; }
 .vt-diario__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 18px; font-size: var(--op-fs-11); color: var(--op-text-3); }
 .vt-diario__chip { padding: 1px 7px; border-radius: var(--op-r-pill); background: var(--op-wash-1); box-shadow: inset 0 0 0 1px var(--op-line-2); color: var(--op-text-2); }
-.vt-diario__ruta { font-family: var(--op-mono); font-size: var(--op-fs-10); color: var(--op-text-4); user-select: text; }
-.vt-diario__estado { display: inline-grid; flex: none; align-self: flex-start; margin-top: 6px; font-size: var(--op-fs-11); color: var(--op-text-4); white-space: nowrap; transition: color var(--op-t-2) var(--op-ease-soft); }
+.vt-diario__ruta { font-family: var(--op-mono); font-size: var(--op-fs-10); color: var(--op-text-3); user-select: text; }
+.vt-diario__estado { display: inline-grid; flex: none; align-self: flex-start; margin-top: 6px; font-size: var(--op-fs-11); color: var(--op-text-3); white-space: nowrap; transition: color var(--op-t-2) var(--op-ease-soft); }
 .vt-diario__estado.is-afuera { color: rgb(var(--qz-alerta-rgb) / .9); }   /* pide atención: rosa (el ámbar es el acento) */
 .vt-diario__estado.is-error { color: var(--op-danger, #ff6b6b); }
 .vt-diario__acciones { flex: none; display: flex; gap: 2px; padding-top: 2px; }
@@ -378,7 +378,7 @@
 .vt-diario__anio .vt-diario__blnom { display: flex; align-items: center; gap: 7px; }
 .vt-diario__anio .vt-diario__blnom::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--op-accent-rgb) / .8); box-shadow: 0 0 8px rgb(var(--op-accent-rgb) / .5); }
 .vt-diario__anio .vt-diario__blren { -webkit-line-clamp: 3; }
-.vt-diario__sectit { flex: none; display: flex; align-items: baseline; gap: 6px; padding: 14px 14px 6px; font-size: var(--op-fs-10); font-weight: var(--op-w-semi); letter-spacing: .06em; text-transform: uppercase; color: var(--op-text-4); }
+.vt-diario__sectit { flex: none; display: flex; align-items: baseline; gap: 6px; padding: 14px 14px 6px; font-size: var(--op-fs-10); font-weight: var(--op-w-semi); letter-spacing: .06em; text-transform: uppercase; color: var(--op-text-3); }
 .vt-diario__cuenta { font-family: var(--op-mono); letter-spacing: 0; color: var(--op-text-3); }
 .vt-diario__back { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 0 8px 8px; --op-fade: 12px; }
 .vt-diario__back > .vt-diario__nada { padding: 4px 6px; font-size: var(--op-fs-11); }
@@ -408,3 +408,16 @@
 @media (prefers-reduced-motion: reduce) {
   .vt-diario__cuerpo > *, .vt-diario__sugerir, .vt-grafo__tip { transition: none; }
 }
+
+/* ── Versiones y papelera: la lista y el texto de lo elegido ─────────────── */
+.vt-antes { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: var(--op-3); height: min(420px, 56vh); }
+.vt-antes__lista, .vt-antes__texto { min-height: 0; border-radius: var(--op-r-md); background: var(--op-sunken); box-shadow: inset 0 0 0 1px var(--op-line); --op-fade: 0px; }
+.vt-antes__lista { padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.vt-antes__fila { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--op-r-sm); background: transparent; color: var(--op-text-2); font-size: var(--op-fs-12); text-align: left; outline-offset: -2px; transition: background var(--op-t-1) var(--op-ease-soft), color var(--op-t-1) var(--op-ease-soft), outline-color var(--op-t-1) var(--op-ease-soft); }
+.vt-antes__fila span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-antes__fila small { font-size: var(--op-fs-11); color: var(--op-text-3); }
+.vt-antes__fila:hover { background: var(--op-wash-1); }
+.vt-antes__fila.is-activa { background: rgb(var(--op-accent-rgb) / .12); color: var(--op-text); }
+.vt-antes__fila:focus-visible { outline-offset: -2px; }
+.vt-antes__texto { padding: 14px 16px; }
+.vt-antes__texto pre { margin: 0; font: inherit; font-size: var(--op-fs-12); line-height: var(--op-lh-loose); color: var(--op-text-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

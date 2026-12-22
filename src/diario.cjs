@@ -39,6 +39,10 @@ const OCULTA = '.diario';            // versiones, papelera: lo de la app, no no
 const CARPETA_DIAS = 'diario';
 const MAX_CHARS = 2_000_000;         // una nota no es una base de datos
 const VERSIONES_POR_NOTA = 50;
+/* La app guarda sola en cada pausa. Con una versión por guardado, unos minutos
+   de escritura agotaban las 50 y se llevaban la nota original: mientras lo
+   que hay en disco sea del mismo autoguardado, va una cada tanto. */
+const CADA_VERSION = 10 * 60 * 1000;
 
 /** La carpeta del diario: DIARIO_DIR si está, si no S:\Diario, si no ~/Diario. */
 function carpetaPorDefecto(env = process.env) {
@@ -130,7 +134,9 @@ let nTmp = 0;
 async function escribirAtomico(archivo, texto) {
   await fsp.mkdir(path.dirname(archivo), { recursive: true });
   const tmp = `${archivo}.${process.pid}.${Date.now()}.${++nTmp}.tmp`;
-  await fsp.writeFile(tmp, texto, 'utf8');
+  // Con fsync: un corte de luz después del rename no puede dejar la nota en blanco.
+  const h = await fsp.open(tmp, 'w');
+  try { await h.writeFile(texto, 'utf8'); await h.sync(); } finally { await h.close(); }
   for (let i = 0; ; i++) {
     try { await fsp.rename(tmp, archivo); return; } catch (err) {
       if (i >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
@@ -147,12 +153,38 @@ async function escribirAtomico(archivo, texto) {
  * @param {{ dir?: string, vigilar?: boolean }} [o]
  *   vigilar: avisa ('cambio') cuando alguien toca los .md desde afuera (la app lo usa; el MCP no)
  */
-function crearDiario({ dir = carpetaPorDefecto(), vigilar = false } = {}) {
+function crearDiario({ dir = carpetaPorDefecto(), vigilar = false, cadaVersion = CADA_VERSION } = {}) {
   const raiz = path.resolve(dir);
   const ev = new EventEmitter();
   /** @type {Map<string, { mtimeMs: number, size: number, nota: object }>} por ruta relativa */
   const cache = new Map();
   const propias = new Map();   // hash de lo que escribió este proceso, por id: así un cambio se reconoce ajeno
+
+  const autoguardadas = new Map();   // id → hash de lo último que guardó la app
+  const versionadas = new Map();     // id → cuándo se apartó su última versión
+
+  /* Comparar y escribir tiene que ser de un solo tirón: guardar, renombrar y
+     mandar a la papelera van en fila. */
+  let fila = Promise.resolve();
+  const enFila = (fn) => {
+    const p = fila.then(fn);
+    fila = p.catch(() => {});
+    return p;
+  };
+
+  const carpetaVersiones = (id) => path.join(raiz, OCULTA, 'versiones', id.replace(/\//g, '__'));
+  const carpetaPapelera = () => path.join(raiz, OCULTA, 'papelera');
+  const selloDe = (d = new Date()) => d.toISOString().replace(/[:.]/g, '-');
+  /** El momento de un sello (2026-12-22T14-32-10-123Z), o 0. */
+  const momentoDe = (s) => {
+    const m = /(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z/.exec(s);
+    return m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}Z`) : 0;
+  };
+  const archivoValido = (a) => {
+    const s = String(a ?? '');
+    if (path.basename(s) !== s || !/\.md$/i.test(s)) throw new Error('that file is not valid');
+    return s;
+  };
 
   const rutaDe = (id) => path.join(raiz, ...`${id}.md`.split('/'));
   const idDe = (rel) => rel.replace(/\\/g, '/').replace(/\.md$/i, '');
@@ -229,14 +261,23 @@ function crearDiario({ dir = carpetaPorDefecto(), vigilar = false } = {}) {
     return n;
   }
 
-  /* Antes de cambiar una nota, lo que había queda en .diario/versiones. */
+  /* Antes de cambiar una nota, lo que había queda en .diario/versiones. Al
+     podar se van las más viejas, menos la primera de cada día: esa es la nota
+     como estaba antes de sentarse a escribir. */
   async function guardarVersion(nota) {
-    const d = path.join(raiz, OCULTA, 'versiones', nota.id.replace(/\//g, '__'));
+    const d = carpetaVersiones(nota.id);
     await fsp.mkdir(d, { recursive: true });
-    const sello = new Date().toISOString().replace(/[:.]/g, '-');
-    await fsp.writeFile(path.join(d, `${sello}.md`), nota.texto, 'utf8');
-    const viejas = (await fsp.readdir(d)).filter((f) => f.endsWith('.md')).sort();
-    for (const f of viejas.slice(0, Math.max(0, viejas.length - VERSIONES_POR_NOTA))) await fsp.rm(path.join(d, f), { force: true }).catch(() => {});
+    await fsp.writeFile(path.join(d, `${selloDe()}.md`), nota.texto, 'utf8');
+    versionadas.set(nota.id, Date.now());
+    const todas = (await fsp.readdir(d)).filter((x) => x.endsWith('.md')).sort();
+    const dias = new Set();
+    const podables = todas.filter((x) => {
+      const dia = diaDe(new Date(momentoDe(x)));
+      if (dias.has(dia)) return true;
+      dias.add(dia);
+      return false;
+    });
+    for (const x of podables.slice(0, Math.max(0, todas.length - VERSIONES_POR_NOTA))) await fsp.rm(path.join(d, x), { force: true }).catch(() => {});
   }
 
   async function escribir(id, texto, { antes = null } = {}) {
@@ -386,17 +427,96 @@ function crearDiario({ dir = carpetaPorDefecto(), vigilar = false } = {}) {
      * Guarda el texto entero (la app). `base` es el hash que se abrió: si en
      * el disco hay otro, no se pisa y vuelve { conflicto, nota } con lo de ahora.
      */
-    async guardar(ref, texto, { base = null } = {}) {
+    guardar: (ref, texto, { base = null } = {}) => enFila(async () => {
       const notas = await escanear();
       const n = await exigir(ref, notas);
       const t = norm(texto);
       if (t === n.texto) return { nota: n };
       if (base && base !== n.hash) return { conflicto: true, nota: n };
-      return { nota: await escribir(n.id, t, { antes: n }) };
+      // Lo que vino de afuera se aparta siempre; lo del propio autoguardado, cada tanto.
+      const seguida = autoguardadas.get(n.id) === n.hash && Date.now() - (versionadas.get(n.id) || 0) < cadaVersion;
+      const nota = await escribir(n.id, t, { antes: seguida ? null : n });
+      autoguardadas.set(n.id, hashDe(t));
+      return { nota };
+    }),
+
+    /**
+     * Lo último sin guardar, cuando ya no hay tiempo (Windows apagándose, la app
+     * cerrándose). Sincrónico. Si la nota cambió o ya no está, el texto queda
+     * igual: en sus versiones o en la papelera.
+     */
+    guardarSync(id, texto, base = null) {
+      const t = norm(texto);
+      const archivo = rutaDe(id);
+      let hay = null;
+      try { hay = norm(fs.readFileSync(archivo, 'utf8')); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      if (hay === t) return 'igual';
+      if (hay !== null && (!base || hashDe(hay) === base)) {
+        const tmp = `${archivo}.${process.pid}.${Date.now()}.${++nTmp}.tmp`;
+        const h = fs.openSync(tmp, 'w');
+        try { fs.writeFileSync(h, t, 'utf8'); fs.fsyncSync(h); } finally { fs.closeSync(h); }
+        propias.set(id, hashDe(t));
+        fs.renameSync(tmp, archivo);
+        return 'guardada';
+      }
+      const d = hay === null ? carpetaPapelera() : carpetaVersiones(id);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, hay === null ? `${id.replace(/\//g, '__')} (${selloDe()}).md` : `${selloDe()}.md`), t, 'utf8');
+      return hay === null ? 'papelera' : 'version';
     },
 
+    /** Una copia de un texto que no se pudo guardar, en la papelera. */
+    async rescatar(id, texto) {
+      await escribirAtomico(path.join(carpetaPapelera(), `${tituloValido(String(id).replace(/\//g, '__'))} (${selloDe()}).md`), norm(texto));
+      return true;
+    },
+
+    /** Las versiones de una nota, de la más nueva a la más vieja. */
+    async versiones(ref) {
+      const n = await exigir(ref);
+      const d = carpetaVersiones(n.id);
+      const l = await fsp.readdir(d).catch(() => []);
+      return l.filter((x) => x.endsWith('.md') && momentoDe(x)).sort().reverse().map((archivo) => ({ archivo, cuando: momentoDe(archivo) }));
+    },
+    async version(ref, archivo) {
+      const n = await exigir(ref);
+      return norm(await fsp.readFile(path.join(carpetaVersiones(n.id), archivoValido(archivo)), 'utf8'));
+    },
+    /** Vuelve una nota a una versión. La de ahora se aparta primero. */
+    restaurarVersion: (ref, archivo) => enFila(async () => {
+      const n = await exigir(ref);
+      const t = norm(await fsp.readFile(path.join(carpetaVersiones(n.id), archivoValido(archivo)), 'utf8'));
+      return t === n.texto ? n : escribir(n.id, t, { antes: n });
+    }),
+
+    /** Lo que hay en la papelera, de lo último a lo primero. */
+    async papelera() {
+      const l = await fsp.readdir(carpetaPapelera()).catch(() => []);
+      return l.filter((x) => /\.md$/i.test(x)).map((archivo) => {
+        const id = archivo.replace(/( \([^()]*\))?\.md$/i, '');
+        const titulo = id.split('__').pop() || id;
+        return { archivo, titulo, dia: id === `${CARPETA_DIAS}__${titulo}` && esFecha(titulo) ? titulo : null, cuando: momentoDe(archivo) };
+      }).sort((a, b) => b.cuando - a.cuando);
+    },
+    async enPapelera(archivo) {
+      return norm(await fsp.readFile(path.join(carpetaPapelera(), archivoValido(archivo)), 'utf8'));
+    },
+    /** Saca una nota de la papelera y la vuelve a su lugar. */
+    restaurar: (archivo) => enFila(async () => {
+      const a = archivoValido(archivo);
+      const crudo = a.replace(/( \([^()]*\))?\.md$/i, '');
+      let id = crudo.replace(/__/g, '/');
+      // un título puede tener «__» de verdad: solo es carpeta si esa carpeta está
+      if (id !== crudo && !(await fsp.stat(path.dirname(rutaDe(id))).catch(() => null))?.isDirectory()) id = crudo;
+      if (await buscarNota(id)) throw new Error(`there's already a note “${id.split('/').pop()}”`);
+      await fsp.rename(path.join(carpetaPapelera(), a), rutaDe(id));
+      const n = (await escanear()).find((x) => x.id === id);
+      if (n) propias.set(id, n.hash);
+      return n;
+    }),
+
     /** Le cambia el título a una nota y corrige los [[ ]] que la nombran (la app). */
-    async renombrar(ref, nuevo) {
+    renombrar: (ref, nuevo) => enFila(async () => {
       const notas = await escanear();
       const n = await exigir(ref, notas);
       if (n.dia) throw new Error('day notes are named by their date');
@@ -408,6 +528,8 @@ function crearDiario({ dir = carpetaPorDefecto(), vigilar = false } = {}) {
       await guardarVersion(n);
       propias.set(id, n.hash);
       await fsp.rename(rutaDe(n.id), rutaDe(id));
+      // sus versiones la siguen; si el nombre nuevo ya tenía las suyas, se quedan donde están
+      if (id !== n.id && !fs.existsSync(carpetaVersiones(id))) await fsp.rename(carpetaVersiones(n.id), carpetaVersiones(id)).catch(() => {});
       let corregidas = 0;
       const k = clave(n.titulo);
       for (const o of notas) {
@@ -422,18 +544,18 @@ function crearDiario({ dir = carpetaPorDefecto(), vigilar = false } = {}) {
       cache.delete(`${n.id}.md`);
       const [nota] = (await escanear()).filter((x) => x.id === id);
       return { nota, corregidas };
-    },
+    }),
 
     /** Manda una nota a .diario/papelera (la app). No se borra nada de verdad. */
-    async aPapelera(ref) {
+    aPapelera: (ref) => enFila(async () => {
       const n = await exigir(ref);
-      const d = path.join(raiz, OCULTA, 'papelera');
+      const d = carpetaPapelera();
       await fsp.mkdir(d, { recursive: true });
-      const sello = new Date().toISOString().replace(/[:.]/g, '-');
+      const sello = selloDe();
       await fsp.rename(rutaDe(n.id), path.join(d, `${n.id.replace(/\//g, '__')} (${sello}).md`));
       cache.delete(`${n.id}.md`);
       return true;
-    },
+    }),
 
     /**
      * El texto de las notas que nombra un pedido ([[…]]), para adjuntárselo a

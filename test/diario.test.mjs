@@ -111,6 +111,51 @@ console.log('\n5. Guardar desde la app, renombrar y la papelera');
   ok('  y lo de .diario no aparece como nota', !(await d.listar()).some((x) => x.id.startsWith('.')));
 }
 
+console.log('\n5-bis. Las versiones no se gastan escribiendo, y todo se puede recuperar');
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diario-vers-'));
+  const e = crearDiario({ dir });
+  const vers = path.join(dir, '.diario', 'versiones', 'Nota');
+  let n = await e.crear({ titulo: 'Nota', texto: 'ORIGINAL' });
+  for (let i = 1; i <= 60; i++) n = (await e.guardar('Nota', `texto ${i}`, { base: n.hash })).nota;
+  let v = await e.versiones('Nota');
+  ok('60 autoguardados seguidos dejan una versión, y es la original', v.length === 1 && (await e.version('Nota', v[0].archivo)).trim() === 'ORIGINAL', String(v.length));
+  fs.writeFileSync(path.join(dir, 'Nota.md'), 'de afuera');
+  await e.guardar('Nota', 'lo mío encima');
+  v = await e.versiones('Nota');
+  ok('lo que vino de afuera se aparta siempre', v.length === 2 && (await e.version('Nota', v[0].archivo)) === 'de afuera');
+  await e.restaurarVersion('Nota', v[1].archivo);
+  ok('volver a una versión, y la de ahora queda apartada', (await e.leer('Nota')).texto.trim() === 'ORIGINAL' && (await e.version('Nota', (await e.versiones('Nota'))[0].archivo)) === 'lo mío encima');
+  ok('un archivo de otra carpeta no se lee', await tiraError(() => e.version('Nota', '../../../Nota.md')));
+
+  for (let i = 0; i < 70; i++) fs.writeFileSync(path.join(vers, `2026-03-0${1 + (i % 2)}T15-00-${String(i % 60).padStart(2, '0')}-${String(i).padStart(3, '0')}Z.md`), `v${i}`);
+  await e.guardar('Nota', 'uno más'); await e.restaurarVersion('Nota', (await e.versiones('Nota')).at(-1).archivo);
+  v = await e.versiones('Nota');
+  const nombres = v.map((x) => x.archivo);
+  ok('la poda deja 50 y no se lleva la primera de cada día', v.length === 50 && nombres.includes('2026-03-01T15-00-00-000Z.md') && nombres.includes('2026-03-02T15-00-01-001Z.md'), String(v.length));
+
+  await e.renombrar('Nota', 'Otra');
+  ok('al renombrar, las versiones la siguen', (await e.versiones('Otra')).length >= 50);
+  const hoy = await e.dia();
+  await e.guardar(hoy.id, 'el día');
+  await e.aPapelera(hoy.id); await e.aPapelera('Otra');
+  const p = await e.papelera();
+  ok('la papelera se lista, con los días como días', p.length === 2 && p.some((x) => x.dia === diaDe()) && p.some((x) => x.titulo === 'Otra'), JSON.stringify(p));
+  const delDia = p.find((x) => x.dia).archivo;
+  ok('restaurar la devuelve a su carpeta', (await e.enPapelera(delDia)) === 'el día' && (await e.restaurar(delDia)).id === hoy.id && (await e.papelera()).length === 1);
+  await e.crear({ titulo: 'Otra' });
+  ok('  y no pisa una que ya está', await tiraError(async () => e.restaurar((await e.papelera())[0].archivo)));
+
+  n = await e.leer('Otra');
+  ok('lo pendiente al cerrar se guarda', e.guardarSync('Otra', 'último renglón', n.hash) === 'guardada' && fs.readFileSync(path.join(dir, 'Otra.md'), 'utf8') === 'último renglón');
+  ok('  con la nota cambiada, va a las versiones y no pisa', e.guardarSync('Otra', 'tarde', n.hash) === 'version' && fs.readFileSync(path.join(dir, 'Otra.md'), 'utf8') === 'último renglón');
+  ok('  con la nota borrada, va a la papelera', e.guardarSync('No está', 'huérfano', 'x') === 'papelera' && (await e.papelera()).some((x) => x.titulo === 'No está'));
+  await Promise.all([1, 2, 3].map((i) => e.guardar('Otra', `a la vez ${i}`)));
+  ok('tres guardados a la vez van en fila', (await e.leer('Otra')).texto === 'a la vez 3');
+  e.cerrar();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log('\n6. Los adjuntos de un pedido (los usa UmbroSys con su copia del núcleo)');
 {
   const a = d.adjuntos('mirá [[primer parcial de medicinal]] y [[hoy]] y [[No existe]]');

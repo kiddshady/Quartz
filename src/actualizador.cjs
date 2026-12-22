@@ -1,7 +1,7 @@
 'use strict';
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   VIPER — actualizaciones (el de Vitra, tal cual)
+   QUARTZ — actualizaciones (el de Vitra, tal cual)
 
    No hay servidor propio ni endpoint que mantener: `electron-builder` ya sube
    un `latest.yml` a cada release de GitHub, y `electron-updater` lo lee. La
@@ -169,7 +169,8 @@ function fallo(err) {
 async function buscar({ manual = false } = {}) {
   if (!autoUpdater || estado.fase === 'sin-soporte') return estado;
   // Una búsqueda ya en curso, o una descarga andando, no se pisan.
-  if (estado.fase === 'buscando' || estado.fase === 'descargando') return estado;
+  // Una ya bajada tampoco: volver a buscar la sacaba un rato del menú.
+  if (['buscando', 'descargando', 'listo'].includes(estado.fase)) return estado;
 
   /* `manual` se anota sin avisar. Avisarlo acá mandaba el desenlace de la
      búsqueda ANTERIOR con el `manual` nuevo puesto —un "al día" viejo, un error

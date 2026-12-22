@@ -24,7 +24,8 @@
 
    Se guarda sola. Si CC sumó algo al final mientras escribías, se juntan las
    dos cosas; si cambió otra parte, queda lo tuyo y lo de él en las versiones
-   (.diario/versiones): nunca se pierde nada.
+   (.diario/versiones): nunca se pierde nada. Las versiones y la papelera se
+   ven y se recuperan desde el menú «Más».
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { esc, empty, attempt } from '../ui.js';
@@ -312,23 +313,25 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
     const quienes = nombres.length <= 4 ? `${nombres.map((t) => `“${t}”`).join(', ').replace(/, ([^,]*)$/, ' and $1')} ${uno ? 'goes' : 'go'}` : `All ${nombres.length} go`;
     const si = await Modal.confirm({
       title: uno ? 'Move to trash' : `Move ${ids.length} notes to trash`,
-      sub: `${quienes} to .diario/papelera, inside the journal folder. ${uno ? "It isn't deleted: you can take it back out" : "They aren't deleted: you can take them back out"} from there.`,
+      sub: `${quienes} to the trash. ${uno ? "It isn't deleted: you can restore it" : "They aren't deleted: you can restore them"} from the More menu.`,
       confirmLabel: 'Move', danger: true,
     });
     if (!si) return;
     const abierta = actual && ids.includes(actual.id);
-    if (abierta) { clearTimeout(tGuardar); sucio = false; if (guardando) await guardando.catch(() => {}); }
+    if (abierta && !(await guardarYa())) return;
     let fallas = 0;
+    const notasSiguen = new Set();
     for (const id of ids) {
-      try { await api.papelera(id); } catch { fallas++; }
+      try { await api.papelera(id); } catch { fallas++; notasSiguen.add(id); }
     }
-    if (abierta) actual = null;
+    // la que no se pudo mover sigue abierta
+    if (abierta && !notasSiguen.has(actual?.id)) { sucio = false; actual = null; }
     seleccionar(false);
     await refrescar();
     pintarNota(); pintarBack(); pintarGrafos();
     const idas = ids.length - fallas;
     if (fallas) Toast.show({ title: "Couldn't move them all", text: `${idas} moved to trash, ${fallas} ${fallas === 1 ? 'stayed where it was' : 'stayed where they were'}.`, tone: 'error' });
-    else Toast.show({ title: idas === 1 ? 'Note moved to trash' : `${idas} notes moved to trash`, text: idas === 1 ? "It's in .diario/papelera." : "They're in .diario/papelera.", icon: 'check' });
+    else Toast.show({ title: idas === 1 ? 'Note moved to trash' : `${idas} notes moved to trash`, text: 'You can restore from the More menu.', icon: 'check' });
   }
   lista.addEventListener('keydown', (e) => {
     const items = [...lista.querySelectorAll('.vt-diario__item')];
@@ -393,10 +396,25 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
   }
 
   /* ── La nota abierta ─────────────────────────────────────────────────── */
+  /** Deja la nota abierta a salvo antes de soltarla. false: hay que quedarse. */
+  async function asegurarActual() {
+    for (let i = 0; i < 3 && actual && sucio; i++) if (!(await guardarYa())) break;
+    if (!actual || !sucio) return true;
+    const irse = await Modal.confirm({
+      title: "This note couldn't be saved",
+      sub: `If you leave “${tituloDe(actual)}” now, what you wrote is kept as a copy in the trash.`,
+      confirmLabel: 'Leave with a copy', danger: true,
+    });
+    if (!irse || !actual) return !actual;
+    if (!(await attempt(() => api.rescatar(actual.id, editor.value), { errorTitle: "Couldn't keep a copy" }))) return false;
+    sucio = false;
+    return true;
+  }
   async function abrir(ref, { escribir = null } = {}) {
-    await guardarYa();
+    if (!(await asegurarActual())) return;
     const n = await api.leer(ref).catch(() => null);
-    if (!vivo) return;
+    // lo que se escribió mientras se leía la otra también se guarda
+    if (!vivo || (sucio && !(await asegurarActual()))) return;
     if (!n) { Toast.show({ title: 'That note is gone', text: String(ref), icon: 'alert' }); refrescar(); return; }
     actual = { id: n.id, titulo: n.titulo, dia: n.dia, fecha: n.fecha, etiquetas: n.etiquetas, hash: n.hash, base: n.texto };
     sucio = false;
@@ -520,14 +538,18 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
     if (!actual) return;
     sucio = editor.value !== actual.base;
     if (sucio) ponerEstado('Unsaved');
+    dejarPendiente();
     clearTimeout(tGuardar);
     tGuardar = setTimeout(guardarYa, 700);
     revisarSugerir();
   });
+  // El main tiene siempre lo último: si la app se cierra antes de guardar, lo escribe él.
+  const dejarPendiente = () => api.pendiente?.(actual && sucio ? { id: actual.id, texto: editor.value, base: actual.hash } : null);
+  /** Guarda lo que haya. Resuelve false si no se pudo. */
   function guardarYa() {
     clearTimeout(tGuardar);
-    if (guardando) return guardando.then(() => (sucio ? guardarYa() : undefined));
-    if (!actual || !sucio) return Promise.resolve();
+    if (guardando) return guardando.then(() => (sucio ? guardarYa() : true));
+    if (!actual || !sucio) return Promise.resolve(true);
     const yo = actual;
     guardando = (async () => {
       ponerEstado('Saving');
@@ -548,22 +570,24 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
         if (!r?.error) {
           Toast.show(juntas != null
             ? { title: 'Both changes were merged', text: 'Someone added to the end of the note while you were writing: both your text and theirs were kept.', icon: 'info' }
-            : { title: 'Your version was kept', text: 'Someone changed the note while you were writing. Their version was saved in .diario/versiones.', icon: 'info' });
+            : { title: 'Your version was kept', text: 'Someone changed the note while you were writing. Their version is in the version history.', icon: 'info' });
         }
       }
       if (r?.error) {
         ponerEstado("Couldn't save", 'error');
         Toast.show({ title: "Couldn't save the note", text: String(r.error?.message || r.error), tone: 'error' });
-        return;
+        return false;
       }
       if (actual === yo) {
         yo.hash = r.nota.hash;
         yo.base = r.nota.texto;
         yo.etiquetas = r.nota.etiquetas;
         sucio = editor.value !== yo.base;
+        dejarPendiente();
         pintarCab();
         ponerEstado(sucio ? 'Unsaved' : 'Saved');
       }
+      return true;
     })().finally(() => { guardando = null; });
     return guardando;
   }
@@ -574,7 +598,18 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
     await refrescar();
     if (!mia || !actual || mia.desde === 'app') return;
     if (!mia.existe) {
-      Toast.show({ title: 'The note was moved or deleted outside Quartz', text: `${actual.id}.md`, icon: 'alert' });
+      const id = actual.id;
+      let texto = `${id}.md`;
+      if (sucio) {
+        clearTimeout(tGuardar);
+        const copia = await api.rescatar(id, editor.value).then(() => true, () => false);
+        // sin copia no se suelta: el texto sigue en el editor
+        if (!copia) { Toast.show({ title: 'The note was deleted outside Quartz', text: 'Your unsaved text is still here: copy it before leaving.', tone: 'error' }); return; }
+        sucio = false;
+        texto = 'What you had not saved is in the trash.';
+      }
+      if (actual?.id !== id) return;
+      Toast.show({ title: 'The note was moved or deleted outside Quartz', text: texto, icon: 'alert' });
       actual = null; pintarNota(); pintarBack(); pintarGrafos(); pintarLista();
       return;
     }
@@ -760,14 +795,82 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
   function menuMas(ancla) {
     Menu.show(ancla, [
       ...(actual && !actual.dia ? [{ label: 'Rename', icon: 'edit', onSelect: renombrar }] : []),
+      ...(actual ? [{ label: 'Version history', icon: 'clock', onSelect: verVersiones }] : []),
+      { label: 'Trash', icon: 'trash', onSelect: verPapelera },
       { label: 'Open the journal folder', icon: 'folder', onSelect: () => attempt(() => api.abrirCarpeta(), { errorTitle: "Couldn't open the folder" }) },
       ...(menuExtra?.() || []),
       ...(actual ? [{ sep: true }, { label: 'Move to trash', icon: 'trash', danger: true, onSelect: aPapelera }] : []),
     ], { align: 'end' });
   }
+  /* ── Lo que hubo: las versiones de una nota y la papelera ────────────────
+     Una sola ventana para las dos: la lista a la izquierda y el texto de lo
+     elegido a la derecha. Devuelve el archivo a recuperar, o null. */
+  async function elegirDeAntes({ title, sub, filas, leer: leerUna }) {
+    const cuerpo = document.createElement('div');
+    cuerpo.className = 'vt-antes';
+    cuerpo.innerHTML = `<div class="vt-antes__lista op-scroll" role="listbox" aria-label="${esc(title)}">${filas.map((x) => `<button type="button" class="vt-antes__fila" role="option" data-archivo="${esc(x.archivo)}"><span>${esc(x.titulo)}</span><small>${esc(x.pie)}</small></button>`).join('')}</div><div class="vt-antes__texto op-scroll"></div>`;
+    const caja = cuerpo.querySelector('.vt-antes__texto');
+    let elegido = null;
+    const elegir = async (b) => {
+      if (!b || elegido === b.dataset.archivo) return;
+      const yo = elegido = b.dataset.archivo;
+      cuerpo.querySelectorAll('.vt-antes__fila').forEach((o) => { o.classList.toggle('is-activa', o === b); o.setAttribute('aria-selected', String(o === b)); });
+      const t = await leerUna(yo).catch((err) => String(err.message || err));
+      if (elegido !== yo) return;
+      swap(caja, t.trim() ? `<pre>${esc(t)}</pre>` : '<p class="vt-diario__nada">Empty.</p>', { relevo: true });
+      caja.scrollTop = 0;
+    };
+    cuerpo.addEventListener('click', (e) => elegir(e.target.closest('.vt-antes__fila')));
+    cuerpo.addEventListener('keydown', (e) => {
+      const b = e.target.closest('.vt-antes__fila');
+      const otro = b && (e.key === 'ArrowDown' ? b.nextElementSibling : e.key === 'ArrowUp' ? b.previousElementSibling : null);
+      if (otro) { e.preventDefault(); otro.focus(); elegir(otro); }
+    });
+    elegir(cuerpo.querySelector('.vt-antes__fila'));
+    const cierre = Modal.show({ title, sub, body: cuerpo, width: 720, actions: [{ label: 'Close', value: null }, { label: 'Restore', value: 'ok', variant: 'primary' }] });
+    initScrollFades(cuerpo);
+    return (await cierre) === 'ok' ? elegido : null;
+  }
+  const cuandoDe = (ms) => (ms ? new Date(ms).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
+  const diaDeMs = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`; };
+  async function verVersiones() {
+    if (!actual) return;
+    const yo = actual;
+    if (!(await guardarYa())) return;
+    const l = await attempt(() => api.versiones(yo.id), { errorTitle: "Couldn't read the versions" });
+    if (!l) return;
+    if (!l.length) { Toast.show({ title: 'No earlier versions yet', text: 'One is kept when you start changing the note, and then every ten minutes.', icon: 'info' }); return; }
+    const archivo = await elegirDeAntes({
+      title: 'Version history', sub: `“${tituloDe(yo)}”. Restoring keeps the current text as one more version.`,
+      filas: l.map((v) => ({ archivo: v.archivo, titulo: cuandoDe(v.cuando), pie: nombreDia(diaDeMs(v.cuando), { largo: false }) })),
+      leer: (a) => api.version(yo.id, a),
+    });
+    if (!archivo || actual !== yo) return;
+    if (!(await attempt(() => api.restaurarVersion(yo.id, archivo), { errorTitle: "Couldn't restore that version" }))) return;
+    await refrescar();
+    await abrir(yo.id, { escribir: modo === 'escribir' });
+    Toast.show({ title: 'Version restored', text: 'The text you had is in the version history.', icon: 'check' });
+  }
+  async function verPapelera() {
+    const l = await attempt(() => api.enPapelera(), { errorTitle: "Couldn't read the trash" });
+    if (!l) return;
+    if (!l.length) { Toast.show({ title: 'The trash is empty', text: 'Notes you move to trash show up here.', icon: 'info' }); return; }
+    const archivo = await elegirDeAntes({
+      title: 'Trash', sub: 'Pick a note to read it, and restore it to put it back in the journal.',
+      filas: l.map((x) => ({ archivo: x.archivo, titulo: tituloDe(x), pie: x.cuando ? `${nombreDia(diaDeMs(x.cuando), { largo: false })}, ${cuandoDe(x.cuando)}` : '' })),
+      leer: (a) => api.enPapelera(a),
+    });
+    if (!archivo) return;
+    const n = await attempt(() => api.restaurar(archivo), { errorTitle: "Couldn't restore the note" });
+    if (!n) return;
+    await refrescar();
+    await abrir(n.id);
+    Toast.show({ title: 'Note restored', text: tituloDe(n), icon: 'check' });
+  }
+
   async function renombrar() {
     if (!actual || actual.dia) return;
-    await guardarYa();
+    if (!(await guardarYa())) return;
     const campo = document.createElement('input');
     campo.className = 'op-input';
     campo.value = actual.titulo;
@@ -788,9 +891,11 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
   async function aPapelera() {
     if (!actual) return;
     const yo = actual;
-    const si = await Modal.confirm({ title: 'Move to trash', sub: `“${tituloDe(yo)}” goes to .diario/papelera, inside the journal folder. It isn't deleted: you can take it back out from there.`, confirmLabel: 'Move', danger: true });
+    const si = await Modal.confirm({ title: 'Move to trash', sub: `“${tituloDe(yo)}” goes to the trash. It isn't deleted: you can restore it from the More menu.`, confirmLabel: 'Move', danger: true });
     if (!si) return;
-    clearTimeout(tGuardar); sucio = false;
+    // lo último que se escribió se va con la nota
+    if (!(await guardarYa()) || actual !== yo) return;
+    clearTimeout(tGuardar);
     if (!(await attempt(() => api.papelera(yo.id), { errorTitle: "Couldn't move the note" }))) return;
     actual = null;
     await refrescar();
@@ -835,11 +940,23 @@ export function montarDiario(raiz, { menuExtra = null } = {}) {
   cargarPrism().then(() => { if (actual && modo === 'leer') pintarLectura({ relevo: false }); });
   pintarNota();
 
+  /* Medianoche con la app abierta (vive en la bandeja): «Today», el latido y
+     «A year ago today» son de un día que ya pasó. */
+  let diaVisto = hoyEs();
+  const alCambiarDia = () => {
+    if (hoyEs() === diaVisto) return;
+    diaVisto = hoyEs();
+    hoja.classList.toggle('is-hoy', !!actual && actual.dia === diaVisto);
+    pintarCab();
+    refrescar();
+  };
+  const tDia = setInterval(alCambiarDia, 20000);
+
   return {
-    alEnfocar() { if (document.activeElement && raiz.contains(document.activeElement)) return; actual ? cuerpoFoco() : buscar.focus({ preventScroll: true }); },
+    alEnfocar() { alCambiarDia(); if (document.activeElement && raiz.contains(document.activeElement)) return; actual ? cuerpoFoco() : buscar.focus({ preventScroll: true }); },
     alAjustar() { mini.ajustar(); grande?.ajustar(); if (sug) pintarSugerir(); },
     /** Abre una nota por su título o id (o «hoy»). */
     abrir(ref) { if (HOY.has(clave(ref))) irDia(); else irANota(ref); },
-    destruir() { vivo = false; guardarYa(); soltarCambios?.(); mini.destruir(); grande?.destruir(); },
+    destruir() { vivo = false; clearInterval(tDia); guardarYa(); soltarCambios?.(); mini.destruir(); grande?.destruir(); },
   };
 }

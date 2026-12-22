@@ -181,7 +181,7 @@ function createWindow(state) {
     frame: false,
     show: false,
     paintWhenInitiallyHidden: true,
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    icon: path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     backgroundColor: acrilico ? CLEAR : BG,
     ...(acrilico && { backgroundMaterial: 'acrylic' }),
     webPreferences: {
@@ -237,8 +237,8 @@ function createWindow(state) {
     win.hide();
   });
   // Windows apagándose: tiene que poder cerrar, no esconder.
-  win.on('query-session-end', () => { saliendo = true; flushWindowState(); });
-  win.on('session-end', () => { saliendo = true; flushWindowState(); });
+  win.on('query-session-end', () => { saliendo = true; flushWindowState(); guardarPendiente(); });
+  win.on('session-end', () => { saliendo = true; flushWindowState(); guardarPendiente(); });
 
   // Nada de navegación fuera de la app; los links externos van al navegador.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -301,11 +301,36 @@ deDiario('diario:buscar', (q) => diario.buscar(txt(q), { limite: 50 }));
 deDiario('diario:grafo', () => diario.grafo());
 deDiario('diario:crear', (o) => diario.crear({ titulo: txt(o?.titulo), texto: txt(o?.texto), etiquetas: Array.isArray(o?.etiquetas) ? o.etiquetas.map(txt) : [] }));
 deDiario('diario:dia', (f) => diario.dia(f ? txt(f) : undefined));
-deDiario('diario:guardar', (ref, texto, base) => diario.guardar(txt(ref), txt(texto), { base: typeof base === 'string' ? base : null }));
+/* Lo escrito y todavía sin guardar. El renderer lo manda en cada cambio, y si la
+   app se cierra o Windows se apaga antes del autoguardado, se escribe acá, de
+   forma sincrónica: un IPC desde beforeunload no llega al disco a tiempo. */
+let pendiente = null;
+ipcMain.on('diario:pendiente', (e, p) => {
+  if (!propio(e)) return;
+  pendiente = p && typeof p.id === 'string' && typeof p.texto === 'string' ? { id: p.id, texto: p.texto, base: typeof p.base === 'string' ? p.base : null } : null;
+});
+function guardarPendiente() {
+  const p = pendiente;
+  if (!p) return;
+  try { diario.guardarSync(p.id, p.texto, p.base); pendiente = null; } catch (err) { console.error('[diario] lo pendiente no se pudo guardar:', err); }
+}
+deDiario('diario:guardar', async (ref, texto, base) => {
+  const r = await diario.guardar(txt(ref), txt(texto), { base: typeof base === 'string' ? base : null });
+  // si se siguió escribiendo mientras guardaba, lo pendiente ya parte de esto
+  if (!r.conflicto && pendiente?.id === ref) pendiente = pendiente.texto === texto ? null : { ...pendiente, base: r.nota.hash };
+  return r;
+});
+deDiario('diario:rescatar', async (id, texto) => { const r = await diario.rescatar(txt(id), txt(texto)); if (pendiente?.id === id) pendiente = null; return r; });
+deDiario('diario:versiones', (ref) => diario.versiones(txt(ref)));
+deDiario('diario:version', (ref, archivo) => diario.version(txt(ref), txt(archivo)));
+deDiario('diario:restaurar-version', (ref, archivo) => diario.restaurarVersion(txt(ref), txt(archivo)));
+deDiario('diario:en-papelera', (archivo) => (archivo ? diario.enPapelera(txt(archivo)) : diario.papelera()));
+deDiario('diario:restaurar', (archivo) => diario.restaurar(txt(archivo)));
 deDiario('diario:renombrar', (ref, nuevo) => diario.renombrar(txt(ref), txt(nuevo)));
-deDiario('diario:papelera', (ref) => diario.aPapelera(txt(ref)));
+deDiario('diario:papelera', async (ref) => { const r = await diario.aPapelera(txt(ref)); if (pendiente?.id === ref) pendiente = null; return r; });
 deDiario('diario:abrir-carpeta', async () => { const err = await shell.openPath(diario.dir); if (err) throw new Error(err); return true; });
-app.on('before-quit', () => diario.cerrar());
+app.on('before-quit', () => { guardarPendiente(); diario.cerrar(); });
+app.on('will-quit', guardarPendiente);
 
 /* ── Una sola Quartz ──────────────────────────────────────────────────────────
    Dos ventanas sobre la misma carpeta no se pisan (el guardado con base lo

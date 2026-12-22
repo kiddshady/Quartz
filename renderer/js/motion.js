@@ -885,7 +885,7 @@ function revivirCuenta(el, hijo, v) {
    (buscar, filtrar, una fila que avanza). reconcile() la pone al día fila por
    fila, por clave:
    · las que siguen son el MISMO nodo, y viajan a su lugar nuevo (FLIP);
-   · las que ya no están salen desde donde estaban, fuera del flujo;
+   · las que ya no están salen desde donde SE VEÍAN, fuera del flujo;
    · las nuevas entran, y si había algo yéndose, esperan a que casi no se vea.
 
    items: [{ key, html, ...lo que quieras }]. Opciones:
@@ -895,9 +895,15 @@ function revivirCuenta(el, hijo, v) {
      created(el, item)  después de crear una fila o reemplazar su contenido
                         (cablear íconos, listeners)
      height             la caja va de su alto al nuevo (un desplegable)
+     acomodar()         con la lista ya cambiada y antes de medir a dónde va
+                        cada fila: acá se mueve el scroll (un chat pegado al
+                        final), así ese movimiento también viaja
+     relevo             las que siguen esperan a que la que se va casi no se
+                        vea: con texto sobre el mismo fondo (globos de un
+                        chat), si arrancan juntas las letras se enciman
      enter              false: las nuevas aparecen sin animar (no hay nada
                         que contar: la primera pintada de algo que ya entra) */
-export function reconcile(box, items, { update, created, height = false, enter = true } = {}) {
+export function reconcile(box, items, { update, created, acomodar, relevo = false, height = false, enter = true } = {}) {
   const was = new Map();
   const leaving = [];
   for (const el of box.children) {
@@ -909,29 +915,32 @@ export function reconcile(box, items, { update, created, height = false, enter =
   for (const [k, el] of was) if (!keep.has(k)) leaving.push(el);
 
   // Dónde estaba cada cosa: todas las lecturas antes de cualquier escritura.
-  const box0 = box.getBoundingClientRect();
   const h0 = height ? box.offsetHeight : 0;
   const first = new Map();
   for (const el of box.children) if (el.dataset.state !== 'closing') first.set(el, el.getBoundingClientRect());
   for (const el of was.values()) { el.__move?.cancel(); el.__move = null; }
 
-  /* El origen de la caja y la opacidad de las que se van se leen ACÁ, antes
-     de escribir nada. Leídos adentro del bucle de abajo, cada uno venía justo
-     después de escribirle el estilo a la fila anterior y obligaba a rehacer
-     el layout de la lista entera: con dos mil filas saliendo, la ventana se
+  /* La opacidad de las que se van se lee ACÁ, antes de escribir nada. Leída
+     adentro del bucle de abajo, cada una venía justo después de escribirle el
+     estilo a la fila anterior y obligaba a rehacer el layout de la lista entera: con dos mil filas saliendo, la ventana se
      quedaba tildada segundos (Quire, buscando «anti» en un apunte: más de un
      minuto; lector-40). */
-  const y0 = box0.top + box.clientTop - box.scrollTop;
-  const x0 = box0.left + box.clientLeft - box.scrollLeft;
   const ops = new Map(leaving.map((el) => [el, Number(getComputedStyle(el).opacity) || 0]));
-  if (leaving.length && getComputedStyle(box).position === 'static') box.style.position = 'relative';
+  const entrando = leaving.flatMap((el) => el.getAnimations().filter((a) => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)));
+  /* Adentro de algo que scrollea, la que se va queda fija (diciembre de 2026,
+     Umbral). Absoluta seguía contando para el alto del scroll: al borrar la
+     última fila con la lista al final, nada se movía hasta que salía del DOM,
+     y ahí el scroll se quedaba corto y todo caía de golpe (46 px en un chat,
+     440 en una galería). Fija no estira nada. Con `height` sigue absoluta: ahí
+     la caja que se pliega la tiene que recortar. */
+  const sc = leaving.length && !height ? scrollDe(box) : null;
+  if (leaving.length && !sc && getComputedStyle(box).position === 'static') box.style.position = 'relative';
+  entrando.forEach((a) => a.cancel());
   for (const el of leaving) {
     const r = first.get(el);
     Object.assign(el.style, {
-      position: 'absolute', margin: '0', boxSizing: 'border-box', pointerEvents: 'none', zIndex: '0',
-      top: `${r.top - y0}px`,
-      left: `${r.left - x0}px`,
-      width: `${r.width}px`, height: `${r.height}px`,
+      position: sc ? 'fixed' : 'absolute', inset: '0 auto auto 0', margin: '0', boxSizing: 'border-box', pointerEvents: 'none', zIndex: '0',
+      width: `${r.width}px`, height: `${r.height}px`, maxWidth: 'none', transform: 'none', transition: 'none',
     });
     el.dataset.state = 'closing';
     const op = ops.get(el);
@@ -961,17 +970,38 @@ export function reconcile(box, items, { update, created, height = false, enter =
   }
   for (const el of fresh) { quiet(el); created?.(el, el.__item); }
 
+  acomodar?.();
+
+  // Dónde quedó cada cosa: otra vez, todas las lecturas antes de escribir.
+  const last = new Map();
+  for (const [k, el] of was) if (keep.has(k)) last.set(el, el.getBoundingClientRect());
+
+  /* Las que se van, a donde se veían. Se ubican recién ahora, contra el origen
+     que quedó (están todas en su 0,0): si la lista se apoya abajo, o el scroll
+     se acortó, la caja se corrió, y con el origen de antes la fila borrada
+     saltaba encima de la siguiente. Lo que el scroll no mostraba sigue sin
+     verse: el recorte es el de su ventana. */
+  if (leaving.length) {
+    const o = leaving[0].getBoundingClientRect();
+    const v = sc?.getBoundingClientRect();
+    for (const el of leaving) {
+      const r = first.get(el);
+      el.style.top = `${r.top - o.top}px`;
+      el.style.left = `${r.left - o.left}px`;
+      if (v) el.style.clipPath = `inset(${v.top - r.top}px ${r.right - v.right}px ${r.bottom - v.bottom}px ${v.left - r.left}px)`;
+    }
+  }
+
   // Las que siguen viajan de donde estaban a donde quedaron.
   const vh = window.innerHeight;
-  for (const el of was.values()) {
-    if (!keep.has(el.dataset.key)) continue;
+  const delay = relevo && leaving.length ? T().out * 0.6 : 0;
+  for (const [el, b] of last) {
     const a = first.get(el);
-    const b = el.getBoundingClientRect();
     const dx = a.left - b.left;
     const dy = a.top - b.top;
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
     if ((a.bottom < 0 && b.bottom < 0) || (a.top > vh && b.top > vh)) continue;   // afuera: nadie lo ve
-    el.__move = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: T().move, easing: T().ease });
+    el.__move = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: T().move, easing: T().ease, delay, fill: 'backwards' });
   }
 
   if (enter) {
@@ -984,6 +1014,14 @@ export function reconcile(box, items, { update, created, height = false, enter =
 
   if (height) glideSize(box, { w: box.offsetWidth, h: h0 }, { width: false, ignore: leaving });
   return { fresh, leaving };
+}
+
+/** Lo que scrollea a la caja: ella misma o el primero hacia arriba. */
+function scrollDe(box) {
+  for (let n = box; n && n !== document.body; n = n.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(n).overflowY)) return n;
+  }
+  return null;
 }
 
 function make(it) {

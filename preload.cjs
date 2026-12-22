@@ -84,6 +84,15 @@ contextBridge.exposeInMainWorld('opal', {
     guardar: (ref, texto, base) => call('diario:guardar', ref, texto, base),
     renombrar: (ref, nuevo) => call('diario:renombrar', ref, nuevo),
     papelera: (ref) => call('diario:papelera', ref),
+    /** Lo escrito sin guardar ({ id, texto, base }) o null: el main lo escribe si la app se cierra antes. */
+    pendiente: (p) => ipcRenderer.send('diario:pendiente', p),
+    rescatar: (id, texto) => call('diario:rescatar', id, texto),
+    versiones: (ref) => call('diario:versiones', ref),
+    version: (ref, archivo) => call('diario:version', ref, archivo),
+    restaurarVersion: (ref, archivo) => call('diario:restaurar-version', ref, archivo),
+    /** Sin archivo, la lista de la papelera; con archivo, su texto. */
+    enPapelera: (archivo) => call('diario:en-papelera', archivo),
+    restaurar: (archivo) => call('diario:restaurar', archivo),
     abrirCarpeta: () => call('diario:abrir-carpeta'),
     /** Lo que cambió en la carpeta (desde la app o desde afuera). Devuelve cómo soltarlo. */
     onCambio: (cb) => {
